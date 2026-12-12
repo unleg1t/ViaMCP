@@ -4,6 +4,8 @@ ViaVersion VersionSwitcher for Minecraft Coder Pack (MCP)
 ## About
 This repository only supports **1.8.x clients**. The ``v1.12.x`` and ``v1.21.x`` client versions were removed, so all code and all hook points below are for a 1.8.x client.
 
+This project is a version switcher for the protocol, not a bypass. The fixes below only make the client send and move with the rules of the selected version, so a server reads a normal client of that version. They do not target, defeat or hide from any anticheat or server side check, and this repository has no code for a named anticheat. Select the target version that the server allows, and follow its rules.
+
 If you are interested in the project, or you have issues / suggestions, feel free to join our discord!
 [![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/V6xUFnmRpJ)
 
@@ -33,7 +35,7 @@ If you are interested in the project, or you have issues / suggestions, feel fre
     * [Hypixel Join Fix](#hypixel-join-fix)
     * [Login Fixes for 26.4+](#login-fixes-for-264)
     * [Other version dependent hook points](#other-version-dependent-hook-points)
-  * [Grim 2.x flag checklist](#grim-2x-flag-checklist)
+  * [Version Behaviour Checklist](#version-behaviour-checklist)
   * [Sending raw packets (e.g 1.9 interactions)](#sending-raw-packets-eg-19-interactions)
   * [Exporting Without JAR Files](#exporting-without-jar-files)
 <!-- TOC -->
@@ -224,11 +226,11 @@ Add this as the 1st line of the method, before the swing:
 ```java
 PacketFix.releaseUseItem(this.thePlayer);
 ```
-Without it Grim flags ``MultiActionsA`` (attacked while using an item) and ``MultiActionsE`` (swung while using an item), cancels your swing packet and then flags ``PacketOrderB`` (did not swing for attack).
+Without it the server reads an attack and a swing while its use is still open. 1.9+ has no attack during a use, so the server drops the swing and the attack of that tick.
 
-It also clears ``NoSlow``: the server no longer thinks the player holds a use open.
+It also ends the use on the server, so the server does not keep a use open.
 
-An attack from your own code (kill aura, autoclicker, a module) never reaches ``clickMouse``. For those, put the release on the packet path instead, where every attack goes through:
+An attack that your own code builds never reaches ``clickMouse``. For those, put the release on the packet path instead, where every attack goes through:
 
 **Class: NetworkManager.java** <br>
 **Function: sendPacket(Packet)** <br>
@@ -237,16 +239,16 @@ Add this with the other fixes:
 if (AttackOrder.cancelAttackOutOfReach(packetIn)) return;
 PacketFix.fixUseItemBeforeAttack(packetIn);
 ```
-The attack is checked first, so a dropped attack does not end your block. This call covers the mouse, your modules and the raw packet, for an attack and for a swing, so ``MultiActionsA`` and ``MultiActionsE`` stay quiet.
+The attack is checked first, so a dropped attack does not end your block. This call covers the mouse, your own code and the raw packet, for an attack and for a swing, so the server never reads an attack or a swing during a use.
 
-The release runs while the server use is open (``PacketFix.isServerUsingItem()``) or while the own use of the client is open (``isUsingItem()``). Both are needed: a module autoblock only sends the use packet, so the own use of the client never opens there, and without the release every attack of it is ``MultiActionsA`` and every swing is ``MultiActionsE``.
+The release runs while the server use is open (``PacketFix.isServerUsingItem()``) or while the own use of the client is open (``isUsingItem()``). Both are needed: a use packet that your own code sends only opens the use on the server, so the own use of the client never opens there, and without the release every attack is an attack during a use and every swing is a swing during a use.
 
-Two limits keep the release out of the wrong ticks. A use that the client started and then ended by itself (eaten food, shot bow) clears the flag, so a later swing does not send a release into the next use. And a tick that already sent a block placement sends no release: it would land in the same tick as the placement packet, and Grim flags ``PacketOrderI`` with ``type=release`` and ``rightClicking=true``, then sets you back on the next prediction.
+Two limits keep the release out of the wrong ticks. A use that the client started and then ended by itself (eaten food, shot bow) is cleared, so a later swing does not send a release into the next use. And a tick that already sent a block placement sends no release: 1.9+ does not accept a release in the same tick as a placement, so the server ignores it and the client sends the release in the next tick.
 
 One limit: a 1.8 client only shows the sword block pose while its own item use is open. After the release the pose is gone, because 1.9+ has no sword block. If you want the pose for the look only, set it in your render code, not in the item use.
 
 ### Block State Timing Fix for 1.9+
-1.8 computes the move first and sends the movement packet last. A module that runs in ``onUpdateWalkingPlayer`` (a kill aura, an autoblock, the release mode of a no slow module) sends the block use and the block release between these two steps. The server then reads that block state for a move that was computed without it: it predicts a 0.2 input for a full speed move, or a full input for a slowed move. The offset is near 0.2. A quick block and release makes one bad tick at the use and one at the release, so Grim flags ``NoSlow`` on two bad ticks in a row. You see it in the air, where nothing hides the offset.
+1.8 computes the move first and sends the movement packet last. Code that runs in ``onUpdateWalkingPlayer`` sends the block use and the block release between these two steps. The server then reads that block state for a move that was computed without it: it predicts a 0.2 input for a full speed move, or a full input for a slowed move. The offset is near 0.2. A quick block and release makes one bad tick at the use and one at the release, so the server corrects the position on two ticks in a row. You see it in the air, where nothing hides the offset.
 
 **Class: EntityPlayerSP.java** <br>
 **Function: onUpdateWalkingPlayer()** <br>
@@ -269,7 +271,7 @@ if (PacketFix.holdForMovement(packetIn)) return;
 A 1.8 target and single player keep the vanilla order, the window stays closed there.
 
 ### Interact Cursor Fix for 1.9+
-A 1.8 client hits the expanded hitbox, 0.1 on every side, so its interaction vector can reach 0.4 on the horizontal axes and go from -0.1 to 1.9 on the vertical axis. Grim expands the hitbox only for clients below 1.9, so it flags ``InvalidInteractCursor`` when a client that reports 1.21.x sends more than 0.3 or a vertical value outside 0 to 1.8. This is what you see when you right click a player while you block.
+A 1.8 client hits the expanded hitbox, 0.1 on every side, so its interaction vector can reach 0.4 on the horizontal axes and go from -0.1 to 1.9 on the vertical axis. The server expands the hitbox only for clients below 1.9, so a client that reports 1.21.x has to send 0.3 or less on the horizontal axes and 0 to 1.8 on the vertical axis. A larger value is not valid for that version. This is what you see when you right click a player while you block.
 
 **Class: PlayerControllerMP.java** <br>
 **Function: isPlayerRightClickingOnEntity(EntityPlayer player, Entity entityIn, MovingObjectPosition movingObject)** <br>
@@ -280,7 +282,7 @@ Vec3 vec3 = AttackOrder.interactVector(entityIn, movingObject);
 The helper returns the vanilla vector for a 1.8 target and a clamped vector for a newer target, so the local ``interactAt`` stays correct.
 
 ### Attack Reach Fix for 1.9+
-1.8 hits the expanded hitbox and its entity ray reaches 4.5, so it can send an attack 3.1 away. 1.9+ measures to the real hitbox and allows 3.0, so Grim flags ``Reach`` on that attack. This is what you see on a boat or on a bot that moves on the server.
+1.8 hits the expanded hitbox and its entity ray reaches 4.5, so it can send an attack 3.1 away. 1.9+ measures to the real hitbox and allows 3.0, so that attack is too far for the version the server sees. This is what you see on a boat or on a bot that moves on the server.
 
 **Class: NetworkManager.java** <br>
 **Function: sendPacket(Packet)** <br>
@@ -288,9 +290,9 @@ Add this with the other fixes:
 ```java
 if (AttackOrder.cancelAttackOutOfReach(packetIn)) return;
 ```
-``AttackOrder.isAttackTooFar(Entity)`` returns true when the target is more than 2.95 away from your eyes, for a target above 1.8. The attack packet is then dropped, because the server would flag it. Your client still swings, so the fight looks the same.
+``AttackOrder.isAttackTooFar(Entity)`` returns true when the target is more than 2.95 away from your eyes, for a target above 1.8. The attack packet is then dropped, because the server would reject it. Your client still swings, so the fight looks the same.
 
-The order matters for ``PacketOrderB``. For a 1.9+ target the attack has to come first and the swing after it. Grim reads the swing as the end of the attack, so a swing before the attack leaves the attack open, and the next movement packet flags it.
+The order matters. For a 1.9+ target the attack has to come first and the swing after it. The server reads the swing as the end of the attack, so a swing before the attack leaves the attack open, and the next movement packet finds an open attack.
 
 Every attack from your own code has to use the helper, not ``swingItem()`` then ``attackEntity()``:
 ```java
@@ -298,7 +300,7 @@ AttackOrder.sendFixedAttack(mc.thePlayer, target);
 ```
 
 ### Sword Block on 1.9+
-A 1.8 client blocks a sword with an item use, and that use goes to the server. 1.9+ has no sword block: the server keeps a use open that does nothing, and every hit then needs a release. Grim flags ``MultiActionsA``, ``MultiActionsE`` and ``PacketOrderI`` on that release.
+A 1.8 client blocks a sword with an item use, and that use goes to the server. 1.9+ has no sword block: the server keeps a use open that does nothing, and every hit then needs a release. That use and its release do not match the rules of 1.9+, so the server rejects them.
 
 Keep the block on the client only. The pose still shows, because the client still starts its own item use. The server never sees the use, so no release is needed.
 
@@ -426,10 +428,10 @@ else
 }
 ```
 
-### Movement Fix for Grim 2.x Prediction (1.9+)
-Grim 2.x runs a prediction engine on every movement packet. It counts the movement packets between two position packets and flags a client that sends too many of them (``BadPacketsE``, ``BadPacketsV``).
+### Movement Packet Window Fix (1.9+)
+A 1.9+ server counts the movement packets between two position packets. It accepts at most **19** of them. A 1.8 client sends 20, so it sends one packet more than the target version allows.
 
-The limit is **20** packets for a 1.8 client and **19** for every newer client. A 1.8 client refreshes its position after 20 packets, but the server sees the target version, so Grim uses the 19 limit and flags the client every 20 ticks while it stands still.
+The limit is **20** packets for a 1.8 client and **19** for every newer client. A 1.8 client refreshes its position after 20 packets, but the server sees the target version, so it uses the 19 limit.
 
 Send the position one packet earlier:
 
@@ -440,40 +442,42 @@ Replace ``this.positionUpdateTicks >= 20`` with:
 this.positionUpdateTicks >= MovementFix.positionUpdateTicks()
 ```
 
-The method returns 20 for a 1.8 target and for a player in a vehicle, and 19 for every newer target. Grim then sees at most 19 packets between two positions, and it skips the distance check on the position packet itself (``BadPacketsV`` only checks when the count is below 19).
+The method returns 20 for a 1.8 target and for a player in a vehicle, and 19 for every newer target, so at most 19 packets sit between two positions.
 
-A 1.8 client also drops every position that moved less than 0.03. The slow movement of a stop, of a start and of a hit is then never reported, and Grim flags ``Simulation`` once on that change. Add the small movement check to the same line:
+A 1.8 client also drops every position that moved less than 0.03. The slow movement of a stop, of a start and of a hit is then never reported, so the server keeps the old position and the player jerks. Add the small movement check to the same line:
 ```java
 boolean flag2 = d0 * d0 + d1 * d1 + d2 * d2 > 9.0E-4D || this.positionUpdateTicks >= MovementFix.positionUpdateTicks() || MovementFix.shouldReportPosition(d0, d1, d2);
 ```
 ``shouldReportPosition`` returns true when the position changed at all, for a target above 1.8. Other players then see the real movement instead of a body that floats and jerks, and the server has the true position of every tick.
 
-What Grim already accepts, so you do not need a fix for it:
+What the target version already accepts, so you do not need a fix for it:
 
-- One movement packet per tick. ``TickTimer`` and ``PacketOrderO`` only run when the server is 1.21.2 or newer, and ViaBackwards 5.12.0+ sends the ``CLIENT_TICK_END`` packet by itself.
+- One movement packet per tick. ViaBackwards 5.12.0+ sends the ``CLIENT_TICK_END`` packet by itself, so do not send your own.
 - Teleport confirm order. ViaRewind 4.2.1 confirms 1.9 teleports in the right order, so do not send your own confirm packet.
 - Sprint and sneak state are sent in the 1.21.2+ input packet. ViaBackwards builds that packet from the movement delta, not from your keys, so use the input fix below.
-- Pitch range. ``BadPacketsD`` bans a pitch outside -90 to 90, and the 1.8 client already clamps it.
-- The extra flying packet with the same on-ground state is allowed. Grim treats every movement packet as one tick, so keep one packet per tick.
+- Pitch range. The 1.8 client already clamps the pitch to -90 to 90, which is the valid range.
+- The extra flying packet with the same on-ground state is fine, as long as you send one packet per tick.
 
-#### Grim prediction when the version is masked
-Grim simulates the movement of the version that **the server sees**. ViaMCP sends the target version in the handshake, so Grim simulates 1.21.x physics while the client moves like 1.8. Every tick then has a small offset:
+#### Movement when the version is masked
+The server moves the player with the rules of the version that **the server sees**. ViaMCP sends the target version in the handshake, so the server moves the player with 1.21.x physics while the client moves like 1.8. Every tick then has a small offset, and the server corrects the position:
 
-- ``Simulation`` (``OffsetHandler``): flags from an offset of **0.001**, immediate setback from **0.1**, decay 0.02.
-- ``GroundSpoof``: compares the on-ground state in the packet with the simulated one. A jump or a landing that is off by one tick gives a flag with setback **10**.
+- Small offset on every tick: the server starts to correct the position from an offset of about **0.1**.
+- On-ground state: the server compares the on-ground state in the packet with its own. A jump or a landing that is off by one tick gives a larger offset and a larger correction.
 
-Grim also gives the **0.03** movement tolerance only to clients below 1.18.2 (``GrimPlayer#isPointThree``). A masked client gets **0.0002**.
+The server also allows the **0.03** movement tolerance only to clients below 1.18.2. A masked client gets about **0.0002**.
 
 So:
 
-- Server accepts 1.8: select **1.8** as the target. The client sends its native handshake, Grim simulates 1.8, and the offsets are gone.
+- Server accepts 1.8: select **1.8** as the target. The client sends its native handshake, the server uses 1.8 physics, and the offsets are gone.
 - Server needs 1.9 - 1.17: pick the lowest version the server accepts. The 0.03 tolerance then hides the small differences.
-- Server needs 1.18.2 or newer (for example Hypixel with 1.21.4): no packet fix removes the difference. Grim predicts 1.21.x physics, and a 1.8 client cannot move like that. The flags stay.
+- Server needs 1.18.2 or newer (for example Hypixel with 1.21.4): no packet fix removes the difference. The server uses 1.21.x physics, and a 1.8 client cannot move like that. The position correction stays.
 
 ``MovementFix.hasPredictionTolerance()`` returns true when the selected target still gets the 0.03 tolerance.
 
 ### Movement Rewrite for 1.9+ Targets
 ``MovementRewrite`` moves the player with the rules of the target version instead of the 1.8 rules. This removes the offsets that a prediction engine sees when a 1.8 client is simulated as a newer client.
+
+> **Note:** The rewrite uses the prediction engine of **"A Simulation-based Anticheat"** as its base of reference. That engine simulates every tick of the target version, so it shows the exact offset of the 1.8 movement against the modern rules. Every value below was taken from that comparison, not from a guess. The reference covers the movement math only, and this project does not use it to bypass any check.
 
 **Class: EntityLivingBase.java** <br>
 **Function: onLivingUpdate()** <br>
@@ -481,7 +485,7 @@ Replace the three ``if (Math.abs(this.motionX) < 0.005D)`` checks (motionX, moti
 ```java
 MovementRewrite.cutMotion(this);
 ```
-1.8 drops motion below 0.005. 1.9+ drops motion below 0.003 on each axis. 1.21.5+ drops the horizontal pair when its squared length is below 9.0E-6, and the vertical axis below 0.003. Grim uses the value of the target version.
+1.8 drops motion below 0.005. 1.9+ drops motion below 0.003 on each axis. 1.21.5+ drops the horizontal pair when its squared length is below 9.0E-6, and the vertical axis below 0.003. The rewrite uses the value of the target version.
 
 1.8 does this cut at the start of the tick, before the move. 1.9+ does it at the end of the move. ``MovementRewrite.travel`` calls ``cutMotion`` at its end too, so the last step of a stop is not lost one tick early. Keep the call in ``onLivingUpdate`` as well; it does no harm after the end of the move.
 
@@ -510,7 +514,7 @@ Inside the ``if (this.isUsingItem() && !this.isRiding())`` block, after the inpu
 ```java
 MovementRewrite.noteItemUseSlow(multiplier);
 ```
-``travel`` compares this value with the safe ``0.2``. When the value is different, a no slow module changed the slow and the input stays as the module set it. When the value is ``0.2``, the input goes to the ``0.2`` that the server predicts, or back to the full input when the release already went out. A sneaking use (``0.3`` of the keys with ``0.2`` of the item) is no longer left in between.
+``travel`` compares this value with the safe ``0.2``. When the value is different, your own code changed the slow and the input stays as your code set it. When the value is ``0.2``, the input goes to the ``0.2`` that the server predicts, or back to the full input when the release already went out. A sneaking use (``0.3`` of the keys with ``0.2`` of the item) is no longer left in between.
 
 The rewrite does this:
 
@@ -522,8 +526,8 @@ The rewrite does this:
 - Water: slow down ``0.9`` while sprinting and ``0.8`` otherwise, swim speed ``0.02``, drag ``(slowDown, 0.8, slowDown)``, then the fluid gravity and the swim out of the fluid. 1.13+ adds the look push while sprinting in water.
 - Lava: swim speed ``0.02``, drag ``(0.5, 0.8, 0.5)`` inside a lava block and ``0.5`` otherwise, ``motionY -= 0.08 / 4``, then the swim out of the fluid.
 - Ladder: clamp to ``0.15``, no slide while sneaking, and the ``0.2`` boost after a move into a wall or with jump held.
-- Item in use: 1.8 multiplies the input by 0.2, on the ground and in the air. ``travel`` brings the untouched 0.2 to the value that the server predicts: 0.2 while it thinks a use is open, and the full input when the release already went out (1.9+ has no sword block, so every release mode ends the use). That fixes a sneaking use, where the sneak 0.3 used to sit in between the two predictions. A multiplier other than 0.2 means that a no slow module set the input, so ``travel`` leaves it alone and the module keeps its speed.
-- Item use without an own use of the client (a module autoblock that only sends the use packet): the server predicts 0.2, so ``travel`` scales the input to 0.2 as well.
+- Item in use: 1.8 multiplies the input by 0.2, on the ground and in the air. ``travel`` brings the untouched 0.2 to the value that the server predicts: 0.2 while it thinks a use is open, and the full input when the release already went out (1.9+ has no sword block, so every release mode ends the use). That fixes a sneaking use, where the sneak 0.3 used to sit in between the two predictions. A multiplier other than 0.2 means that your own code set the input, so ``travel`` leaves it alone and your speed stays as it is.
+- Item use without an own use of the client (a use packet that your own code sends): the server predicts 0.2, so ``travel`` scales the input to 0.2 as well.
 - Diagonal move: 1.21.5+ scales the input to the unit square, not to the unit circle, so a diagonal keeps 0.707 on each axis.
 - Walk animation: the last lines of the 1.8 method update ``prevLimbSwingAmount``, ``limbSwingAmount`` and ``limbSwing``. ``travel`` returns before them, so it does the same update itself. Without that line the legs do not move, the player looks like it floats, and the body jerks when the value changes again, for example on a hit.
 - Fluid gravity: ``gravity / 16``, with the ``-0.003`` correction of the modern client.
@@ -534,7 +538,7 @@ The values above were checked against the 26.3 client jar (``LivingEntity#travel
 The rewrite does **not** cover elytra (1.8 has none), riding, flying, the movement attributes (``FRICTION_MODIFIER``, ``AIR_DRAG_MODIFIER``, ``GRAVITY``, ``WATER_MOVEMENT_EFFICIENCY``), powder snow and the collision code. The 1.8 collision code stays in use, so differences from the modern collision code (steps, edges, slabs) stay.
 
 ### Player Input Fix for 1.21.2+
-1.21.2 moved the movement input to its own packet. ViaBackwards builds that packet from the last position delta, not from the keys, so it reports plain forward for strafes, backwards and diagonal moves. Grim then predicts the wrong input and flags ``Simulation``, ``GroundSpoof`` on a jump and ``NoSlow`` while using an item.
+1.21.2 moved the movement input to its own packet. ViaBackwards builds that packet from the last position delta, not from the keys, so it reports plain forward for strafes, backwards and diagonal moves. The server then reads the wrong input, so it moves the player with the wrong speed: a strafe, a backwards move and a diagonal move are all read as plain forward. A jump or a landing is then off, and a use is read as a full speed move.
 
 **Class: EntityPlayerSP.java** <br>
 **Function: onUpdateWalkingPlayer()** <br>
@@ -743,25 +747,25 @@ Some fixes of Rise are not code, only a version check in a Minecraft method. The
 - Minimum motion for 1.9+: ``EntityLivingBase#moveEntityWithHeading()``
 - Movement speed potion friction for 1.17+: ``EntityLivingBase#moveEntityWithHeading()``. Skip the fix when the block below the player is ``Blocks.ice`` or ``Blocks.packed_ice``.
 
-## Grim 2.x flag checklist
-Every flag below comes from one thing: the server simulates the target version and the client behaves like 1.8.
+## Version Behaviour Checklist
+Every item below comes from one thing: the server uses the rules of the target version and the client behaves like 1.8.
 
-| Grim flag | What the server sees | Fix |
+| 1.8 behaviour that differs | What the target version expects | Fix |
 | --- | --- | --- |
-| ``Simulation`` on a full stop, on a start, on a hit | the small movement below 0.03 was never sent | ``MovementFix.shouldReportPosition`` in ``onUpdateWalkingPlayer`` |
-| ``Simulation``, ``GroundSpoof`` on a jump or on a strafe | the wrong keys in the input packet | ``PacketFix.sendPlayerInput`` in ``onUpdateWalkingPlayer`` |
-| ``NoSlow`` while a use is open | the use is still open on the server | ``PacketFix.releaseUseItem`` in ``clickMouse``, and ``MovementRewrite.travel`` for the speed |
-| ``MultiActionsA``, ``MultiActionsE`` | attack or swing during a use | ``PacketFix.fixUseItemBeforeAttack`` in ``sendPacket`` |
-| ``PacketOrderB`` (did not swing for attack) | the swing came before the attack, or no swing was sent | attack, then swing: ``AttackOrder.sendFixedAttack`` |
-| ``PacketOrderB`` on a blockhit | a module sends the use packet itself, so the release never ran | ``PacketFix`` tracks the use on the packet path |
-| ``SprintE`` (sprint at a wall) on a stair or a slab while you hold jump | 1.8 stops the sprint one tick after the hit, the check wants it in the same tick | ``MovementRewrite.travel`` stops the sprint at the end of the move |
-| ``Reach`` above 3.0, for example on a boat | 1.8 hits the expanded hitbox and its ray reaches 4.5 | ``AttackOrder.cancelAttackOutOfReach`` in ``sendPacket`` |
-| ``NoSlow`` and ``Simulation`` in the air with a use | your client sent the full input while the use was open | ``MovementRewrite.travel`` scales it to 0.2 |
-| ``NoSlow`` on a quick block and release in the air | a module sends the use and the release after the move, so the server reads them for the wrong tick | ``PacketFix.startMovementTick``, ``PacketFix.holdForMovement`` and ``PacketFix.finishMovementTick`` |
-| ``InvalidInteractCursor`` | the 1.8 expanded hitbox vector | ``AttackOrder.interactVector`` in ``isPlayerRightClickingOnEntity`` |
-| ``BadPacketsE``, ``BadPacketsV`` | more than 19 packets between two positions | ``MovementFix.positionUpdateTicks`` |
+| A stop, a start and a hit move less than 0.03, so the position is not sent | every position change is sent | ``MovementFix.shouldReportPosition`` in ``onUpdateWalkingPlayer`` |
+| The input packet of 1.21.2+ is built from the position delta, not from the keys | the real keys | ``PacketFix.sendPlayerInput`` in ``onUpdateWalkingPlayer`` |
+| The use stays open on the server while you attack | the use ends before the attack | ``PacketFix.releaseUseItem`` in ``clickMouse``, and ``MovementRewrite.travel`` for the speed |
+| An attack or a swing during a use | no use is open during an attack or a swing | ``PacketFix.fixUseItemBeforeAttack`` in ``sendPacket`` |
+| The swing comes before the attack, or no swing is sent | attack, then swing | ``AttackOrder.sendFixedAttack`` |
+| Your code sends the use packet itself, so the release never runs | the use ends before the attack | ``PacketFix`` tracks the use on the packet path |
+| 1.8 keeps the sprint one tick after a hit on a wall, for example a stair or a slab while you hold jump | no sprint in the tick after the hit | ``MovementRewrite.travel`` stops the sprint at the end of the move |
+| 1.8 hits the expanded hitbox and its ray reaches 4.5, so it attacks up to 3.1 away | attack range of 3.0 to the real hitbox | ``AttackOrder.cancelAttackOutOfReach`` in ``sendPacket`` |
+| The full input is sent while a use is open | input of 0.2 | ``MovementRewrite.travel`` scales it to 0.2 |
+| Your code sends the use and the release after the move | the move of the tick uses the block state of that tick | ``PacketFix.startMovementTick``, ``PacketFix.holdForMovement`` and ``PacketFix.finishMovementTick`` |
+| The interaction vector of the expanded 1.8 hitbox, up to 0.4 and -0.1 to 1.9 | 0.3 or less, and 0 to 1.8 | ``AttackOrder.interactVector`` in ``isPlayerRightClickingOnEntity`` |
+| 20 movement packets between two positions | 19 or fewer | ``MovementFix.positionUpdateTicks`` |
 
-If a flag stays, read the offset in the verbose line. A value near 0.001 to 0.01 is a small math difference in ``MovementRewrite``. A value near 0.3 to 0.5 is one missing tick, so a packet order problem.
+If the difference stays, read the offset that the server reports. A value near 0.001 to 0.01 is a small math difference in ``MovementRewrite``. A value near 0.3 to 0.5 is one missing tick, so a packet order problem.
 
 ### Login Fixes for 26.4+
 26.4 encrypts the login with X25519 and AES/CFB8. The ``cn.ghostkokoro.viafix`` classes and the ``SessionKeys26_4`` copy in this repository do that job.

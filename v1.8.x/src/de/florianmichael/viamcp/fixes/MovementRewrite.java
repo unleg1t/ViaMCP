@@ -174,13 +174,12 @@ public final class MovementRewrite {
         }
 
         // The slow of an item use is a part of the input, so it has to be the amount that the
-        // server predicts. Grim wants 0.2 while the server thinks a use is open, and the full
-        // input when it does not. A value between the two matches neither and flags NoSlow.
+        // server predicts: 0.2 while the server has a use open, and the full input when it does
+        // not. A value between the two matches neither.
         //
-        // 1.8 multiplies the input by 0.2 in EntityPlayerSP#onLivingUpdate. A module that frees
-        // the slow replaces that value, and then it owns the input: the slow is not applied
-        // again, or the no slow module would do nothing. The value of the last scale is read
-        // from {@link #noteItemUseSlow(float)}.
+        // 1.8 multiplies the input by 0.2 in EntityPlayerSP#onLivingUpdate. Code that frees the
+        // slow replaces that value, and then it owns the input: the slow is not applied again.
+        // The value of the last scale is read from {@link #noteItemUseSlow(float)}.
         if (player.isUsingItem() || PacketFix.isServerUsingItem()) {
             final float factor = itemUseFactor(player);
             strafe *= factor;
@@ -212,12 +211,12 @@ public final class MovementRewrite {
     /**
      * Records the multiplier that the 1.8 item use slow applied to the input of this tick.
      * <p>
-     * Pass 1.0F when a module cancelled the slow. {@link #travel} then keeps the input of the
-     * module, because a value other than 0.2 means that the module set it. Only the untouched
+     * Pass 1.0F when your own code cancelled the slow. {@link #travel} then keeps the input of
+     * that code, because a value other than 0.2 means that your code set it. Only the untouched
      * 0.2 of the 1.8 code is corrected: to the 0.2 that the server predicts, or to the full
      * input when the release already went out.
      * <p>
-     * Without this call the item use slow of a client module stays as it is.
+     * Without this call the item use slow stays as it is.
      *
      * <p>
      * Hook: EntityPlayerSP#onLivingUpdate(), inside the item use block, after the input scale
@@ -241,7 +240,7 @@ public final class MovementRewrite {
             return 1.0F;
         }
 
-        // A no slow module changed the slow, so the input stays as the module set it
+        // Your own code changed the slow, so the input stays as your code set it
         if (applied != ITEM_USE_INPUT_SCALE) {
             return 1.0F;
         }

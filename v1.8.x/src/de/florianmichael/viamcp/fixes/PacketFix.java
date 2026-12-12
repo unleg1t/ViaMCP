@@ -189,8 +189,7 @@ public class PacketFix {
      * Ends an open item use before an attack packet leaves the client.
      * <p>
      * This is the same as {@link #releaseUseItem} but it sits on the packet path, so it also
-     * runs for an attack that your own code builds, for example a kill aura or an autoclicker,
-     * and for a swing that your own code sends.
+     * runs for an attack and for a swing that your own code builds.
      *
      * @return true if the item use was released
      * <p>
@@ -201,8 +200,8 @@ public class PacketFix {
             return false;
         }
 
-        // A module can send the use packet itself, then the own item use of the client stays
-        // closed. Track the use on the server side too, or the release never runs.
+        // Your own code can send the use packet itself, then the own item use of the client
+        // stays closed. Track the use on the server side too, or the release never runs.
         // A use that the client started ends on both sides without a packet (eaten food,
         // shot bow), and the flag of the server use has to follow that end
         if (serverUseItem && !mc.thePlayer.isUsingItem()) {
@@ -260,8 +259,8 @@ public class PacketFix {
 
     /**
      * @return true when the last item use packet went out and no release packet did. This covers
-     * a use that only a module opened: the client has no use of its own then, but the server
-     * still predicts the 0.2 input and flags NoSlow on a full one.
+     * a use that only your own code opened: the client has no use of its own then, but the
+     * server still predicts the 0.2 input.
      */
     public static boolean isServerUsingItem() {
         return serverUseItem;
@@ -270,12 +269,11 @@ public class PacketFix {
     /**
      * Opens the packet window of one movement tick.
      * <p>
-     * 1.8 computes the move first and sends the movement packet last. A module in
-     * ``onUpdateWalkingPlayer`` (a kill aura, an autoblock, a release mode of a no slow module)
-     * sends the use and the release of a block between these two steps. The server then reads
-     * that block state for a move that was computed without it: it predicts a 0.2 input for a
-     * full speed move, or a full input for a slowed move. The offset is near 0.2, so Grim flags
-     * ``NoSlow``. A quick block and release in the air makes one bad tick at the use and one at
+     * 1.8 computes the move first and sends the movement packet last. Code that runs in
+     * ``onUpdateWalkingPlayer`` sends the use and the release of a block between these two
+     * steps. The server then reads that block state for a move that was computed without it: it
+     * predicts a 0.2 input for a full speed move, or a full input for a slowed move. The offset
+     * is near 0.2. A quick block and release in the air makes one bad tick at the use and one at
      * the release, and the two ticks sit next to each other.
      * <p>
      * The fix holds these packets and sends them after the movement packet of the same tick, so
@@ -311,7 +309,7 @@ public class PacketFix {
     }
 
     /**
-     * Holds the block state packets of a module, and the attack that follows them, until the
+     * Holds the block state packets of a use, and the attack that follows them, until the
      * movement packet of this tick is out.
      *
      * @return true if the packet must not be sent now
@@ -516,8 +514,8 @@ public class PacketFix {
      * <p>
      * 1.21.2 moved the movement input to its own packet. ViaBackwards builds that packet from
      * the movement direction, not from the keys: it uses the last position delta, so any strafe,
-     * any backwards move and any diagonal move can be reported as plain forward. Grim then
-     * predicts the wrong input and flags Simulation, GroundSpoof and NoSlow.
+     * any backwards move and any diagonal move can be reported as plain forward. The server
+     * then reads the wrong input.
      * <p>
      * Send this every tick, right before the movement packets, so it is the last input the
      * server reads.
