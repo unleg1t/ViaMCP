@@ -15,8 +15,11 @@
 
 package de.florianmichael.viamcp;
 
+import com.mojang.authlib.GameProfile;
 import com.viaversion.viabackwards.protocol.v1_17to1_16_4.Protocol1_17To1_16_4;
+import com.viaversion.viabackwards.protocol.v26_2to26_1.Protocol26_2To26_1;
 import com.viaversion.viaversion.api.Via;
+import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.protocols.v1_16_1to1_16_2.packet.ClientboundPackets1_16_2;
 import com.viaversion.viaversion.protocols.v1_16_1to1_16_2.packet.ServerboundPackets1_16_2;
 import com.viaversion.viaversion.protocols.v1_16_4to1_17.packet.ClientboundPackets1_17;
@@ -25,30 +28,37 @@ import com.viaversion.viabackwards.protocol.v1_20_3to1_20_2.Protocol1_20_3To1_20
 import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
 import com.viaversion.viaversion.api.protocol.packet.State;
 import com.viaversion.viaversion.api.type.Types;
+import com.viaversion.viaversion.protocols.v26_3to26_4.provider.ConnectionOptionsProvider;
+import com.viaversion.viaversion.protocols.v26_3to26_4.provider.KeyExchangeProvider;
 import com.viaversion.viaversion.protocols.base.ServerboundLoginPackets;
 import com.viaversion.viaversion.api.protocol.remapper.PacketHandlers;
 import com.viaversion.viabackwards.protocol.v1_17to1_16_4.storage.PlayerLastCursorItem;
-import com.viaversion.viaversion.protocols.v1_8to1_9.packet.ClientboundPackets1_9;
+import com.viaversion.viaversion.protocols.v1_21_11to26_1.packet.ClientboundPackets26_1;
 
 
+import cn.ghostkokoro.viafix.ViaConnectionOptionsProvider;
+import cn.ghostkokoro.viafix.ViaKeyExchangeProvider;
 import de.florianmichael.vialoadingbase.ViaLoadingBase;
 import de.florianmichael.viamcp.gui.AsyncVersionSlider;
+import net.minecraft.client.Minecraft;
+import net.minecraft.util.Session;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.util.UUID;
 
 public class ViaMCP {
     public final static int NATIVE_VERSION = 47;
     public static ViaMCP INSTANCE;
     public UserConnection user;
     
-    private static final Queue<PacketWrapper> confirmations = new ConcurrentLinkedQueue<>();
-    private static Minecraft mc = Minecraft.getMinecraft();
-    
     public static void create() {
         INSTANCE = new ViaMCP();
     }
 
     private AsyncVersionSlider asyncVersionSlider;
+    private boolean loginFixRegistered;
+    private boolean transactionFixRegistered;
 
     public ViaMCP() {
         ViaLoadingBase.ViaLoadingBaseBuilder.create().runDirectory(new File("ViaMCP")).nativeVersion(NATIVE_VERSION).onProtocolReload(protocolVersion -> {
@@ -56,149 +66,105 @@ public class ViaMCP {
                 getAsyncVersionSlider().setVersion(protocolVersion.getVersion());
             }
         }).build();
+
+        // Both fixes have to be registered before the connection logs in, so they cannot wait for applyFix()
+        fixHypixelLogin();
+        fixTransactions();
     }
     
+    /**
+     * Registers the 26.4 login providers, so a 26.4 server can encrypt and compress the connection.
+     * <p>
+     * Call it for each new connection, right before {@code pipeline().addLast(new MCPVLBPipeline(user))}.
+     * The project classes must load before the {@code SessionKeys26_4} copy inside {@code ViaVersion-*.jar},
+     * otherwise Java 8 fails with {@code XDH KeyFactory not available}.
+     */
+    public void ensure264Providers() {
+        Via.getManager().getProviders().use(KeyExchangeProvider.class, new ViaKeyExchangeProvider());
+        Via.getManager().getProviders().use(ConnectionOptionsProvider.class, new ViaConnectionOptionsProvider());
+    }
+
+    /**
+     * Kept for existing user code. ViaRewind 4.2.0 and newer confirm 1.9 teleports itself.
+     * <p>
+     * It also retries the login and transaction fixes: on some setups Via* platforms load
+     * after the constructor, so the protocols were not there yet.
+     */
+    @Deprecated
     public void applyFix() {
-    	fixTransactions();
-    	fixHypixelLogin();
-    	fixTeleportId();
-		// fix26_2Attributes();
+        fixHypixelLogin();
+        fixTransactions();
+        // fix26_2Attributes();
     }
 
     private void fixTransactions() {
-        // We handle the differences between those versions in the net code, so we can make the Via handlers pass through
-        final Protocol1_17To1_16_4 protocol = Via.getManager().getProtocolManager().getProtocol(Protocol1_17To1_16_4.class);
-        protocol.registerClientbound(ClientboundPackets1_17.PING, ClientboundPackets1_16_2.CONTAINER_ACK, wrapper -> {}, true);
-        protocol.registerServerbound(ServerboundPackets1_16_2.CONTAINER_ACK, ServerboundPackets1_17.PONG, wrapper -> {}, true);
-    }
-    
-    private void fixHypixelLogin() {
-    	Protocol1_20_3To1_20_2 protocol1_20_3To1_20_2 = Via.getManager().getProtocolManager().getProtocol(Protocol1_20_3To1_20_2.class);
-        protocol1_20_3To1_20_2.registerServerbound(State.LOGIN, ServerboundLoginPackets.LOGIN_ACKNOWLEDGED, packetWrapper -> {
-            this.user = packetWrapper.user();
-        });
-        protocol1_20_3To1_20_2.registerServerbound(State.LOGIN, ServerboundLoginPackets.HELLO, packetWrapper -> {
-        	packetWrapper.cancel();
-        	PacketWrapper packet = PacketWrapper.create(ServerboundLoginPackets.HELLO, packetWrapper.user());
-        	GameProfile profile = Minecraft.getMinecraft().getSession().getProfile();
-        	packet.write(Types.STRING, profile.getName());
-        	UUID uuid = profile.getId();
-        	packet.write(Types.UUID, profile.getId());
-            packet.sendToServer(Protocol1_20_3To1_20_2.class);
-        });
-    }
-    
-    private void fixTeleportId() {
-    	ProtocolManager protocolManager = Via.getManager().getProtocolManager();
-        Protocol1_9To1_8 protocol1_9To1_8 = protocolManager.getProtocol(Protocol1_9To1_8.class);
-        
-        if (mc.isSingleplayer() || protocol1_9To1_8 == null || protocol1_17To1_16_4 == null) {
-            System.out.println("VIA crash! Protocols not yet initialized.");
+        if (transactionFixRegistered) {
             return;
         }
 
-        ClientboundPackets1_9 packetType = ClientboundPackets1_9.PLAYER_POSITION;
-
-        PacketHandlers playerPositionHandler = new PacketHandlers() {
-            @Override
-            public void register() {
-                map(Types.DOUBLE);
-                map(Types.DOUBLE);
-                map(Types.DOUBLE);
-                map(Types.FLOAT);
-                map(Types.FLOAT);
-                map(Types.BYTE);
-                handler(wrapper -> {
-                    int id = wrapper.read(Types.VAR_INT);
-                    PacketWrapper c = PacketWrapper.create(ServerboundPackets1_9.ACCEPT_TELEPORTATION, wrapper.user());
-                    c.write(Types.VAR_INT, id);
-                    confirmations.offer(c);
-
-                    PlayerPositionTracker tracker = wrapper.user().get(PlayerPositionTracker.class);
-                    if (tracker != null) {
-                        tracker.setConfirmId(id);
-
-                        byte flags = wrapper.get(Types.BYTE, 0);
-                        double x = wrapper.get(Types.DOUBLE, 0);
-                        double y = wrapper.get(Types.DOUBLE, 1);
-                        double z = wrapper.get(Types.DOUBLE, 2);
-                        float yaw = wrapper.get(Types.FLOAT, 0);
-                        float pitch = wrapper.get(Types.FLOAT, 1);
-
-                        wrapper.set(Types.BYTE, 0, (byte) 0);
-
-                        if (flags != 0) {
-                            if ((flags & 0x01) != 0) { x += tracker.getPosX(); wrapper.set(Types.DOUBLE, 0, x); }
-                            if ((flags & 0x02) != 0) { y += tracker.getPosY(); wrapper.set(Types.DOUBLE, 1, y); }
-                            if ((flags & 0x04) != 0) { z += tracker.getPosZ(); wrapper.set(Types.DOUBLE, 2, z); }
-                            if ((flags & 0x08) != 0) { yaw += tracker.getYaw(); wrapper.set(Types.FLOAT, 0, yaw); }
-                            if ((flags & 0x10) != 0) { pitch += tracker.getPitch(); wrapper.set(Types.FLOAT, 1, pitch); }
-                        }
-
-                        tracker.setPos(x, y, z);
-                        tracker.setYaw(yaw);
-                        tracker.setPitch(pitch);
-                    }
-                });
-            }
-        };
-
-        // FIX: Defensively bypass the async registration race condition
-        try {
-            if (protocol1_9To1_8.hasRegisteredClientbound(packetType)) {
-                protocol1_9To1_8.replaceClientbound(packetType, playerPositionHandler);
-            } else {
-                protocol1_9To1_8.registerClientbound(com.viaversion.viaversion.api.protocol.packet.State.PLAY, packetType, playerPositionHandler);
-            }
-        } catch (IllegalArgumentException e) {
-            // If it was registered by the mapping loader thread in the split second we checked, replace it instead
-            protocol1_9To1_8.replaceClientbound(packetType, playerPositionHandler);
+        final Protocol1_17To1_16_4 protocol = Via.getManager().getProtocolManager().getProtocol(Protocol1_17To1_16_4.class);
+        if (protocol == null) {
+            ViaLoadingBase.LOGGER.warning("ViaMCP: Protocol1_17To1_16_4 is not loaded yet, applyFix() tries the transaction fix again");
+            return;
         }
 
-        // FIX: Defensively check if serverbound handler exists before attempting replacement
-        PacketHandler serverboundHandler = wrapper -> {
-            PacketWrapper c = confirmations.poll();
-            if (c != null) {
-                c.sendToServer(Protocol1_9To1_8.class);
-            }
-
-            double x = wrapper.passthrough(Types.DOUBLE);
-            double y = wrapper.passthrough(Types.DOUBLE);
-            double z = wrapper.passthrough(Types.DOUBLE);
-            float yaw = wrapper.passthrough(Types.FLOAT);
-            float pitch = wrapper.passthrough(Types.FLOAT);
-            boolean onGround = wrapper.passthrough(Types.BOOLEAN);
-            PlayerPositionTracker tracker = wrapper.user().get(PlayerPositionTracker.class);
-            if (tracker != null) {
-                tracker.sendAnimations();
-                if (tracker.getConfirmId() != -1) {
-                    if (tracker.getPosX() == x &&
-                            tracker.getPosY() == y &&
-                            tracker.getPosZ() == z &&
-                            tracker.getYaw() == yaw &&
-                            tracker.getPitch() == pitch) {
-                        tracker.setConfirmId(-1);
-                    }
-                } else {
-                    tracker.setPos(x, y, z);
-                    tracker.setYaw(yaw);
-                    tracker.setPitch(pitch);
-                    tracker.setOnGround(onGround);
-                    BossBarStorage storage = wrapper.user().get(BossBarStorage.class);
-                    if (storage != null) {
-                        storage.updateLocation();
-                    }
-                }
-            }
-        };
-
-        if (protocol1_9To1_8.hasRegisteredServerbound(ServerboundPackets1_8.MOVE_PLAYER_POS_ROT)) {
-            protocol1_9To1_8.replaceServerbound(ServerboundPackets1_8.MOVE_PLAYER_POS_ROT, serverboundHandler);
-        } else {
-            protocol1_9To1_8.registerServerbound(com.viaversion.viaversion.api.protocol.packet.State.PLAY, ServerboundPackets1_8.MOVE_PLAYER_POS_ROT, serverboundHandler);
-        }
+        // We handle the differences between those versions in the net code, so we can make the Via handlers pass through
+        protocol.registerClientbound(ClientboundPackets1_17.PING, ClientboundPackets1_16_2.CONTAINER_ACK, wrapper -> {}, true);
+        protocol.registerServerbound(ServerboundPackets1_16_2.CONTAINER_ACK, ServerboundPackets1_17.PONG, wrapper -> {}, true);
+        transactionFixRegistered = true;
     }
-	
+    
+    private void fixHypixelLogin() {
+        if (loginFixRegistered) {
+            return;
+        }
+
+        final Protocol1_20_3To1_20_2 protocol = Via.getManager().getProtocolManager().getProtocol(Protocol1_20_3To1_20_2.class);
+        if (protocol == null) {
+            ViaLoadingBase.LOGGER.warning("ViaMCP: Protocol1_20_3To1_20_2 is not loaded yet, applyFix() tries the Hypixel login fix again");
+            return;
+        }
+
+        protocol.registerServerbound(State.LOGIN, ServerboundLoginPackets.LOGIN_ACKNOWLEDGED, packetWrapper -> {
+            final UserConnection userConnection = packetWrapper.user();
+            if (userConnection != null) {
+                this.user = userConnection;
+            }
+        });
+
+        protocol.registerServerbound(State.LOGIN, ServerboundLoginPackets.HELLO, packetWrapper -> {
+            final UserConnection userConnection = packetWrapper.user();
+            final Session session = Minecraft.getMinecraft().getSession();
+            final GameProfile profile = session != null ? session.getProfile() : null;
+            final String playerName = profile != null ? profile.getName() : null;
+
+            // Without a connection or a name the packet stays untouched, so no null pointer and no broken login
+            if (userConnection == null || playerName == null || playerName.isEmpty()) {
+                return;
+            }
+
+            // Offline sessions have no UUID, use the same one the server generates
+            UUID uuid = profile.getId();
+            if (uuid == null) {
+                uuid = UUID.nameUUIDFromBytes(playerName.getBytes(StandardCharsets.UTF_8));
+            }
+
+            // Build the whole packet first, then cancel and send, so a failure cannot leave a half sent login
+            final PacketWrapper hello = PacketWrapper.create(ServerboundLoginPackets.HELLO, userConnection);
+            hello.write(Types.STRING, playerName);
+            hello.write(Types.UUID, uuid);
+
+            try {
+                packetWrapper.cancel();
+                hello.sendToServer(Protocol1_20_3To1_20_2.class);
+            } catch (Exception exception) {
+                exception.printStackTrace();
+            }
+        });
+
+        loginFixRegistered = true;
+    }
+    
 	private void fix26_2Attributes() {
     	Protocol26_2To26_1 protocol26_2To26_1 = Via.getManager().getProtocolManager().getProtocol(Protocol26_2To26_1.class);
     	protocol26_2To26_1.registerClientbound(ClientboundPackets26_1.UPDATE_ATTRIBUTES, ClientboundPackets26_1.UPDATE_ATTRIBUTES, handler -> {
